@@ -12,14 +12,17 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
 	requestIDTrailerField = "qc-trace-id"
+	authorizationMDKey    = "authorization"
 )
 
 func grpcClientDialOptions(insecure bool) []grpc.DialOption {
@@ -41,8 +44,9 @@ func getRequestID(metadata metadata.MD) string {
 }
 
 // getClientConnection creates a client connection from the provided interface.
-// This client need to be invoked with the enriched context, which aleady contains the Authorization needed to invoke the API.
-// Returns: The connection from the backend API, the enriched context to use, TF Diagnostics.
+// The Authorization header is added to every RPC by the connection's per-RPC credentials, so a long
+// operation (e.g. waiting for a cluster) picks up a refreshed token when auth = "cli".
+// Returns: The connection from the backend API, the context to use, TF Diagnostics.
 func getClientConnection(ctx context.Context, m interface{}) (*grpc.ClientConn, context.Context, diag.Diagnostics) {
 	clientConfig, ok := m.(*ProviderConfig)
 	if !ok {
@@ -51,16 +55,38 @@ func getClientConnection(ctx context.Context, m interface{}) (*grpc.ClientConn, 
 	if clientConfig.BaseURL == "" {
 		return nil, nil, diag.FromErr(fmt.Errorf("error initializing client: provided ClientConfig.BaseURL not set"))
 	}
-	conn, err := grpc.NewClient(clientConfig.BaseURL, grpcClientDialOptions(clientConfig.Insecure)...)
+	// Resolve the credentials once up front, so a missing API key or qcloud login is reported
+	// before any call is made (for cli auth this also warms the token cache).
+	if _, err := clientConfig.authorizationHeader(ctx); err != nil {
+		return nil, nil, diag.FromErr(err)
+	}
+	opts := append(grpcClientDialOptions(clientConfig.Insecure), grpc.WithPerRPCCredentials(providerCredentials{cfg: clientConfig}))
+	conn, err := grpc.NewClient(clientConfig.BaseURL, opts...)
 	if err != nil {
 		return nil, nil, diag.FromErr(fmt.Errorf("error initializing client: cannot create gRPC client: %w", err))
 	}
-	authHeader, err := clientConfig.authorizationHeader(ctx)
+	return conn, ctx, nil
+}
+
+// providerCredentials adds the provider's Authorization header to every RPC.
+type providerCredentials struct {
+	cfg *ProviderConfig
+}
+
+var _ credentials.PerRPCCredentials = providerCredentials{}
+
+func (p providerCredentials) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	authHeader, err := p.cfg.authorizationHeader(ctx)
 	if err != nil {
-		return nil, nil, diag.FromErr(err)
+		// Without a status, gRPC would report this as Unavailable.
+		return nil, status.Error(codes.Unauthenticated, err.Error())
 	}
-	ctxWithToken := metadata.AppendToOutgoingContext(ctx, "Authorization", authHeader)
-	return conn, ctxWithToken, nil
+	return map[string]string{authorizationMDKey: authHeader}, nil
+}
+
+// RequireTransportSecurity is true: the connection always uses TLS (insecure only skips verification).
+func (providerCredentials) RequireTransportSecurity() bool {
+	return true
 }
 
 // authorizationHeader returns the full Authorization metadata value for API calls.

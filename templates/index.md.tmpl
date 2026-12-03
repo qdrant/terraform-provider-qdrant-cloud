@@ -53,12 +53,11 @@ For interactive local runs (not CI), set `auth = "cli"` after `qcloud auth login
 The provider invokes `qcloud auth token --json` and sends `Authorization: Bearer <token>`.
 Management API keys remain the default for automation.
 
-```hcl
-provider "qdrant-cloud" {
-  auth       = "cli"
-  account_id = "<your_account_id>"
-}
-```
+{{tffile "examples/provider/provider_cli.tf"}}
+
+The provider passes `api_url` to `qcloud` as `--endpoint` (with `:443` added when no port is given), so log in
+against the same environment, e.g. `qcloud auth login --endpoint grpc.development-cloud.qdrant.io:443` for development.
+The `insecure` setting is not passed to `qcloud`.
 
 OAuth for CLI/Terraform depends on the Cloud OAuth rollout (Auth0 generic API + IAM/api-gateway `oauth.enabled`); until then keep using `api_key`.
 

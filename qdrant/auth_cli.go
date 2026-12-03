@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os/exec"
 	"strings"
 	"sync"
@@ -18,7 +19,22 @@ const (
 
 	defaultQcloudBinary = "qcloud"
 	cliTokenSkew        = 60 * time.Second
+	defaultGRPCPort     = "443"
 )
+
+// qcloudEndpoint returns endpoint in the host:port form qcloud stores its OAuth sessions under.
+// qcloud looks up the session of `qcloud auth login` by an exact match on the endpoint, and its
+// default is "grpc.cloud.qdrant.io:443", while the provider's api_url default has no port.
+func qcloudEndpoint(endpoint string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(endpoint); err == nil {
+		return endpoint
+	}
+	return net.JoinHostPort(strings.Trim(endpoint, "[]"), defaultGRPCPort)
+}
 
 // cliTokenSource fetches short-lived OAuth access tokens via `qcloud auth token --json`.
 // Tokens are cached until near JWT expiry (or for a short TTL if exp is unavailable).
@@ -37,7 +53,7 @@ type cliTokenSource struct {
 func newCLITokenSource(endpoint string) *cliTokenSource {
 	return &cliTokenSource{
 		binary:   defaultQcloudBinary,
-		endpoint: endpoint,
+		endpoint: qcloudEndpoint(endpoint),
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
 			var stdout, stderr bytes.Buffer
@@ -55,6 +71,9 @@ func newCLITokenSource(endpoint string) *cliTokenSource {
 	}
 }
 
+// Token returns a cached access token, or runs `qcloud auth token` when it is missing or about to
+// expire. The lock is held while qcloud runs on purpose: concurrent resources wait for one refresh
+// instead of each starting their own qcloud process.
 func (s *cliTokenSource) Token(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -74,13 +93,15 @@ func (s *cliTokenSource) Token(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	token, err := parseQcloudAuthTokenJSON(out)
+	token, expiry, err := parseQcloudAuthTokenJSON(out)
 	if err != nil {
 		return "", err
 	}
 
 	s.token = token
-	if exp, ok := jwtExpiry(token); ok {
+	if !expiry.IsZero() {
+		s.expiry = expiry
+	} else if exp, ok := jwtExpiry(token); ok {
 		s.expiry = exp
 	} else {
 		// Auth0 access tokens are typically 1h; refresh conservatively without JWT exp.
@@ -93,23 +114,26 @@ type qcloudAuthTokenJSON struct {
 	AccessToken string `json:"access_token"`
 	TokenType   string `json:"token_type"`
 	Scope       string `json:"scope"`
+	// Expiry is set by qcloud when the session knows it; zero otherwise.
+	Expiry time.Time `json:"expiry"`
 }
 
-func parseQcloudAuthTokenJSON(out []byte) (string, error) {
+// parseQcloudAuthTokenJSON returns the access token and, when qcloud reports it, its expiry.
+func parseQcloudAuthTokenJSON(out []byte) (string, time.Time, error) {
 	out = bytes.TrimSpace(out)
 	if len(out) == 0 {
-		return "", fmt.Errorf("qcloud auth token returned empty output")
+		return "", time.Time{}, fmt.Errorf("qcloud auth token returned empty output")
 	}
 
 	var payload qcloudAuthTokenJSON
 	if err := json.Unmarshal(out, &payload); err != nil {
-		return "", fmt.Errorf("parse qcloud auth token JSON: %w", err)
+		return "", time.Time{}, fmt.Errorf("parse qcloud auth token JSON: %w", err)
 	}
 	token := strings.TrimSpace(payload.AccessToken)
 	if token == "" {
-		return "", fmt.Errorf("qcloud auth token JSON missing access_token")
+		return "", time.Time{}, fmt.Errorf("qcloud auth token JSON missing access_token")
 	}
-	return token, nil
+	return token, payload.Expiry, nil
 }
 
 func jwtExpiry(token string) (time.Time, bool) {

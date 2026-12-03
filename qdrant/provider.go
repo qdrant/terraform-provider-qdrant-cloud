@@ -40,7 +40,7 @@ func Provider() *schema.Provider {
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("QDRANT_CLOUD_API_URL", "grpc.cloud.qdrant.io"),
-				Description: "The URL of the Qdrant Cloud API (gRPC endpoint host:port).",
+				Description: "The Qdrant Cloud gRPC API endpoint (host or host:port; the port defaults to 443).",
 			},
 			"account_id": {
 				Type:        schema.TypeString,

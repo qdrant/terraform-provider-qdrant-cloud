@@ -115,12 +115,28 @@ For interactive local runs (not CI), set `auth = "cli"` after `qcloud auth login
 The provider invokes `qcloud auth token --json` and sends `Authorization: Bearer <token>`.
 Management API keys remain the default for automation.
 
-```hcl
+```terraform
+terraform {
+  required_version = ">= 1.7.0"
+  required_providers {
+    qdrant-cloud = {
+      source  = "qdrant/qdrant-cloud"
+      version = ">=1.1.0"
+    }
+  }
+}
+
+# Local interactive auth: run `qcloud auth login` first, then:
 provider "qdrant-cloud" {
   auth       = "cli"
-  account_id = "<your_account_id>"
+  account_id = "" // The default account ID you want to use in Qdrant Cloud
+  # api_url  = "grpc.cloud.qdrant.io:443" // optional; forwarded to qcloud --endpoint
 }
 ```
+
+The provider passes `api_url` to `qcloud` as `--endpoint` (with `:443` added when no port is given), so log in
+against the same environment, e.g. `qcloud auth login --endpoint grpc.development-cloud.qdrant.io:443` for development.
+The `insecure` setting is not passed to `qcloud`.
 
 OAuth for CLI/Terraform depends on the Cloud OAuth rollout (Auth0 generic API + IAM/api-gateway `oauth.enabled`); until then keep using `api_key`.
 
@@ -131,6 +147,6 @@ OAuth for CLI/Terraform depends on the Cloud OAuth rollout (Auth0 generic API + 
 
 - `account_id` (String) Default Account Identifier for the Qdrant cloud
 - `api_key` (String, Sensitive) The API Key for Qdrant Cloud API operations. Required when auth is api_key (default). Ignored when auth is cli.
-- `api_url` (String) The URL of the Qdrant Cloud API (gRPC endpoint host:port).
+- `api_url` (String) The Qdrant Cloud gRPC API endpoint (host or host:port; the port defaults to 443).
 - `auth` (String) Authentication mode: api_key (default, CI/automation) or cli (local: runs `qcloud auth token --json` after `qcloud auth login`). Env: QDRANT_CLOUD_AUTH.
 - `insecure` (Boolean) Allow insecure gRPC connections. This is useful for development environments with self-signed certificates. Defaults to false.
