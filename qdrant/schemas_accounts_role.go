@@ -108,12 +108,22 @@ func expandRole(d *schema.ResourceData, accountID string, includeID bool) (*qci.
 		return nil, fmt.Errorf("account ID not specified")
 	}
 
+	name := d.Get(roleNameFieldName).(string)
+
+	permissions := expandPermissions(getInterfaceSliceFromSchemaValue(d.Get(rolePermissionsFieldName)))
+	// The schema requires at least one permission, so an empty list here means every configured
+	// value is retired. Sending it would fail server-side with a message that does not name the
+	// cause, and silently creating a role with no permissions would be worse.
+	if len(permissions) == 0 {
+		return nil, fmt.Errorf("role %q lists only retired permissions (%s): give it at least one permission that Qdrant Cloud still grants", name, quotedList(retiredPermissionsOf(d)))
+	}
+
 	role := &qci.Role{
 		AccountId:   accountID,
-		Name:        d.Get(roleNameFieldName).(string),
+		Name:        name,
 		Description: d.Get(roleDescriptionFieldName).(string),
 		RoleType:    qci.RoleType_ROLE_TYPE_CUSTOM,
-		Permissions: expandPermissions(getInterfaceSliceFromSchemaValue(d.Get(rolePermissionsFieldName))),
+		Permissions: permissions,
 	}
 
 	if includeID {
@@ -123,16 +133,20 @@ func expandRole(d *schema.ResourceData, accountID string, includeID bool) (*qci.
 	return role, nil
 }
 
-// expandPermissions converts the Terraform permissions attribute into []*qci.Permission.
+// expandPermissions converts the Terraform permissions attribute into []*qci.Permission, leaving
+// out retired values. See `retiredPermissions` for why they are dropped rather than sent.
 func expandPermissions(items []interface{}) []*qci.Permission {
 	out := make([]*qci.Permission, 0, len(items))
 	for _, it := range items {
 		if it == nil {
 			continue
 		}
-		m := it.(map[string]interface{})
+		value := it.(map[string]interface{})["value"].(string)
+		if isRetiredPermission(value) {
+			continue
+		}
 		out = append(out, &qci.Permission{
-			Value: m["value"].(string),
+			Value: value,
 		})
 	}
 	return out
