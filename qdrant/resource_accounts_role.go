@@ -47,6 +47,8 @@ func resourceRoleCreate(ctx context.Context, d *schema.ResourceData, m interface
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 	}
+	// Read before the response overwrites `permissions`: the platform never returns retired values.
+	retired := retiredPermissionsOf(d)
 
 	// Create the role
 	var trailer metadata.MD
@@ -69,13 +71,17 @@ func resourceRoleCreate(ctx context.Context, d *schema.ResourceData, m interface
 	d.SetId(created.GetId())
 
 	// Flatten role and store in Terraform state
-	for k, v := range flattenRole(created) {
+	for k, v := range applyRetiredPermissions(flattenRole(created), retired) {
 		if err := d.Set(k, v); err != nil {
 			return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 		}
 	}
 
-	return nil
+	if len(retired) > 0 {
+		diags = append(diags, retiredPermissionsWarning(created.GetName(), retired))
+	}
+
+	return diags
 }
 
 // resourceRoleRead performs a read operation to fetch a specific IAM role.
@@ -95,6 +101,8 @@ func resourceRoleRead(ctx context.Context, d *schema.ResourceData, m interface{}
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 	}
+	// Read before the response overwrites `permissions`: the platform never returns retired values.
+	retired := retiredPermissionsOf(d)
 
 	// Fetch the role
 	var trailer metadata.MD
@@ -122,13 +130,13 @@ func resourceRoleRead(ctx context.Context, d *schema.ResourceData, m interface{}
 	d.SetId(got.GetId())
 
 	// Flatten role and store in Terraform state
-	for k, v := range flattenRole(got) {
+	for k, v := range applyRetiredPermissions(flattenRole(got), retired) {
 		if err := d.Set(k, v); err != nil {
 			return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 		}
 	}
 
-	return nil
+	return diags
 }
 
 // resourceRoleUpdate performs an update operation on an existing IAM role.
@@ -154,6 +162,8 @@ func resourceRoleUpdate(ctx context.Context, d *schema.ResourceData, m interface
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 	}
+	// Read before the response overwrites `permissions`: the platform never returns retired values.
+	retired := retiredPermissionsOf(d)
 
 	// Update the role
 	var trailer metadata.MD
@@ -176,13 +186,17 @@ func resourceRoleUpdate(ctx context.Context, d *schema.ResourceData, m interface
 	d.SetId(updated.GetId())
 
 	// Flatten role and store in Terraform state
-	for k, v := range flattenRole(updated) {
+	for k, v := range applyRetiredPermissions(flattenRole(updated), retired) {
 		if err := d.Set(k, v); err != nil {
 			return diag.FromErr(fmt.Errorf("%s: %w", op, err))
 		}
 	}
 
-	return nil
+	if len(retired) > 0 {
+		diags = append(diags, retiredPermissionsWarning(updated.GetName(), retired))
+	}
+
+	return diags
 }
 
 // resourceRoleDelete performs a delete operation to remove an IAM role.
